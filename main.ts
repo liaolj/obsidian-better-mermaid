@@ -1,85 +1,41 @@
-import { App, Editor, MarkdownView, Modal, Notice, Plugin, PluginSettingTab, Setting } from 'obsidian';
+import { App, Modal, Plugin, PluginSettingTab, Setting, MarkdownView } from 'obsidian';
+import svgPanZoom from 'svg-pan-zoom';
 
-// Remember to rename these classes and interfaces!
-
-interface MyPluginSettings {
-	mySetting: string;
+interface MermaidLightboxSettings {
+	enableLightbox: boolean;
+	backdropOpacity: number;
 }
 
-const DEFAULT_SETTINGS: MyPluginSettings = {
-	mySetting: 'default'
+const DEFAULT_SETTINGS: MermaidLightboxSettings = {
+	enableLightbox: true,
+	backdropOpacity: 0.8
 }
 
-export default class MyPlugin extends Plugin {
-	settings: MyPluginSettings;
+export default class MermaidLightboxPlugin extends Plugin {
+	settings: MermaidLightboxSettings;
+	observer: MutationObserver;
 
 	async onload() {
 		await this.loadSettings();
 
-		// This creates an icon in the left ribbon.
-		const ribbonIconEl = this.addRibbonIcon('dice', 'Sample Plugin', (_evt: MouseEvent) => {
-			// Called when the user clicks the icon.
-			new Notice('This is a notice!');
-		});
-		// Perform additional things with the ribbon
-		ribbonIconEl.addClass('my-plugin-ribbon-class');
+		this.addSettingTab(new MermaidLightboxSettingTab(this.app, this));
 
-		// This adds a status bar item to the bottom of the app. Does not work on mobile apps.
-		const statusBarItemEl = this.addStatusBarItem();
-		statusBarItemEl.setText('Status Bar Text');
+		this.registerObserver();
 
-		// This adds a simple command that can be triggered anywhere
-		this.addCommand({
-			id: 'open-sample-modal-simple',
-			name: 'Open sample modal (simple)',
-			callback: () => {
-				new SampleModal(this.app).open();
-			}
-		});
-		// This adds an editor command that can perform some operation on the current editor instance
-		this.addCommand({
-			id: 'sample-editor-command',
-			name: 'Sample editor command',
-			editorCallback: (editor: Editor, _view: MarkdownView) => {
-				console.log(editor.getSelection());
-				editor.replaceSelection('Sample Editor Command');
-			}
-		});
-		// This adds a complex command that can check whether the current state of the app allows execution of the command
-		this.addCommand({
-			id: 'open-sample-modal-complex',
-			name: 'Open sample modal (complex)',
-			checkCallback: (checking: boolean) => {
-				// Conditions to check
-				const markdownView = this.app.workspace.getActiveViewOfType(MarkdownView);
-				if (markdownView) {
-					// If checking is true, we're simply "checking" if the command can be run.
-					// If checking is false, then we want to actually perform the operation.
-					if (!checking) {
-						new SampleModal(this.app).open();
-					}
-
-					// This command will only show up in Command Palette when the check function returns true
-					return true;
-				}
-			}
-		});
-
-		// This adds a settings tab so the user can configure various aspects of the plugin
-		this.addSettingTab(new SampleSettingTab(this.app, this));
-
-		// If the plugin hooks up any global DOM events (on parts of the app that doesn't belong to this plugin)
-		// Using this function will automatically remove the event listener when this plugin is disabled.
-		this.registerDomEvent(document, 'click', (evt: MouseEvent) => {
-			console.log('click', evt);
-		});
-
-		// When registering intervals, this function will automatically clear the interval when the plugin is disabled.
-		this.registerInterval(window.setInterval(() => console.log('setInterval'), 5 * 60 * 1000));
+		// Also process existing diagrams (e.g. if plugin is reloaded)
+		this.processExistingDiagrams();
 	}
 
 	onunload() {
-
+		if (this.observer) {
+			this.observer.disconnect();
+		}
+		// Remove click listeners
+		const diagrams = document.querySelectorAll('.mermaid');
+		diagrams.forEach(el => {
+			el.removeEventListener('click', this.handleDiagramClick);
+			(el as HTMLElement).style.cursor = '';
+		});
 	}
 
 	async loadSettings() {
@@ -89,45 +45,206 @@ export default class MyPlugin extends Plugin {
 	async saveSettings() {
 		await this.saveData(this.settings);
 	}
+
+	registerObserver() {
+		this.observer = new MutationObserver((mutations) => {
+			for (const mutation of mutations) {
+				if (mutation.type === 'childList') {
+					mutation.addedNodes.forEach((node) => {
+						if (node instanceof HTMLElement) {
+							if (node.classList.contains('mermaid')) {
+								this.addClickListener(node);
+							} else {
+								// Check children
+								const diagrams = node.querySelectorAll('.mermaid');
+								diagrams.forEach(el => this.addClickListener(el as HTMLElement));
+							}
+						}
+					});
+				}
+			}
+		});
+
+		// Observe the workspace for changes
+		this.registerInterval(window.setInterval(() => {
+			// Re-attach if needed, or just rely on MutationObserver on app.workspace.containerEl?
+			// Obsidian's workspace can be complex. Best to observe the layout.
+			// A simple strategy is to observe document.body but filter carefully, 
+			// or observe specific leaf containers. 
+			// For simplicity and robustness, we can observe the active leaf's view content.
+			// But active leaf changes. 
+			// Let's try observing the workspace container.
+		}, 1000));
+
+		// Actually, a better way in Obsidian is to listen to 'layout-change' or just observe document.body
+		// but scoped to .markdown-preview-view
+
+		const config = { childList: true, subtree: true };
+		// We observe the whole body to catch all changes, but we filter in the callback.
+		// This might be expensive. Better to target .app-container
+		const target = document.body;
+		this.observer.observe(target, config);
+	}
+
+	processExistingDiagrams() {
+		const diagrams = document.querySelectorAll('.mermaid');
+		diagrams.forEach(el => this.addClickListener(el as HTMLElement));
+	}
+
+	addClickListener(el: HTMLElement) {
+		if (!this.settings.enableLightbox) return;
+
+		// Avoid adding duplicate listeners
+		if (el.getAttribute('data-mermaid-lightbox-init') === 'true') return;
+
+		el.setAttribute('data-mermaid-lightbox-init', 'true');
+		el.style.cursor = 'zoom-in';
+		el.addEventListener('click', this.handleDiagramClick);
+	}
+
+	handleDiagramClick = (evt: Event) => {
+		if (!this.settings.enableLightbox) return;
+
+		const target = evt.currentTarget as HTMLElement;
+		// Find the SVG inside
+		const svg = target.querySelector('svg');
+		if (svg) {
+			new MermaidModal(this.app, svg.outerHTML, this.settings.backdropOpacity).open();
+			evt.stopPropagation();
+		}
+	}
 }
 
-class SampleModal extends Modal {
-	constructor(app: App) {
+class MermaidModal extends Modal {
+	svgContent: string;
+	panZoomInstance: SvgPanZoom.Instance;
+	backdropOpacity: number;
+
+	constructor(app: App, svgContent: string, backdropOpacity: number) {
 		super(app);
+		this.svgContent = svgContent;
+		this.backdropOpacity = backdropOpacity;
 	}
 
 	onOpen() {
-		const {contentEl} = this;
-		contentEl.setText('Woah!');
+		const { contentEl, modalEl } = this;
+
+		// Apply backdrop opacity
+		// The modal background is usually handled by .modal-bg
+		// We can try to find it or style the container.
+		// Obsidian creates a .modal-bg element sibling to .modal
+		const container = this.containerEl; // This is the wrapper
+		const bg = container.querySelector('.modal-bg') as HTMLElement;
+		if (bg) {
+			bg.style.opacity = this.backdropOpacity.toString();
+			bg.style.backgroundColor = 'black'; // Ensure it's dark
+		}
+
+		modalEl.addClass('mermaid-lightbox-modal');
+		// Clear default styles that might interfere
+		modalEl.style.width = '90vw';
+		modalEl.style.height = '90vh';
+		modalEl.style.maxWidth = 'none';
+		modalEl.style.maxHeight = 'none';
+		modalEl.style.padding = '0';
+		modalEl.style.overflow = 'hidden';
+		modalEl.style.backgroundColor = 'transparent';
+		modalEl.style.boxShadow = 'none';
+
+		contentEl.style.width = '100%';
+		contentEl.style.height = '100%';
+		contentEl.style.display = 'flex';
+		contentEl.style.justifyContent = 'center';
+		contentEl.style.alignItems = 'center';
+		contentEl.style.overflow = 'hidden';
+
+		// Insert SVG
+		contentEl.innerHTML = this.svgContent;
+		const svg = contentEl.querySelector('svg');
+
+		if (svg) {
+			svg.style.width = '100%';
+			svg.style.height = '100%';
+			svg.style.maxWidth = '100%';
+			svg.style.maxHeight = '100%';
+
+			// Initialize svg-pan-zoom
+			// We need to wait for the DOM to settle? Usually synchronous here.
+			// But svg-pan-zoom expects the element to be in DOM and have dimensions.
+
+			// Ensure SVG has an ID for svg-pan-zoom if needed, or pass element
+			// svg-pan-zoom works with element.
+
+			try {
+				this.panZoomInstance = svgPanZoom(svg as unknown as SVGElement, {
+					zoomEnabled: true,
+					controlIconsEnabled: true,
+					fit: true,
+					center: true,
+					minZoom: 0.1,
+					maxZoom: 10
+				});
+			} catch (e) {
+				console.error("Failed to initialize svg-pan-zoom", e);
+			}
+		}
+
+		// Add close button if not present (Obsidian adds one by default, but we might want to customize)
 	}
 
 	onClose() {
-		const {contentEl} = this;
+		if (this.panZoomInstance) {
+			this.panZoomInstance.destroy();
+		}
+		const { contentEl } = this;
 		contentEl.empty();
 	}
 }
 
-class SampleSettingTab extends PluginSettingTab {
-	plugin: MyPlugin;
+class MermaidLightboxSettingTab extends PluginSettingTab {
+	plugin: MermaidLightboxPlugin;
 
-	constructor(app: App, plugin: MyPlugin) {
+	constructor(app: App, plugin: MermaidLightboxPlugin) {
 		super(app, plugin);
 		this.plugin = plugin;
 	}
 
 	display(): void {
-		const {containerEl} = this;
+		const { containerEl } = this;
 
 		containerEl.empty();
 
+		containerEl.createEl('h2', { text: 'Mermaid Lightbox Settings' });
+
 		new Setting(containerEl)
-			.setName('Setting #1')
-			.setDesc('It\'s a secret')
-			.addText(text => text
-				.setPlaceholder('Enter your secret')
-				.setValue(this.plugin.settings.mySetting)
+			.setName('Enable Lightbox')
+			.setDesc('Enable click-to-zoom for Mermaid diagrams.')
+			.addToggle(toggle => toggle
+				.setValue(this.plugin.settings.enableLightbox)
 				.onChange(async (value) => {
-					this.plugin.settings.mySetting = value;
+					this.plugin.settings.enableLightbox = value;
+					await this.plugin.saveSettings();
+					// Refresh listeners
+					if (value) {
+						this.plugin.processExistingDiagrams();
+					} else {
+						// We would need to remove listeners, but reload is easier.
+						// Or we can just check the setting in the click handler.
+						// The click handler checks the setting, so we just need to update cursor.
+						const diagrams = document.querySelectorAll('.mermaid');
+						diagrams.forEach(el => (el as HTMLElement).style.cursor = value ? 'zoom-in' : '');
+					}
+				}));
+
+		new Setting(containerEl)
+			.setName('Backdrop Opacity')
+			.setDesc('Opacity of the dark background (0.0 - 1.0).')
+			.addSlider(slider => slider
+				.setLimits(0, 1, 0.1)
+				.setValue(this.plugin.settings.backdropOpacity)
+				.setDynamicTooltip()
+				.onChange(async (value) => {
+					this.plugin.settings.backdropOpacity = value;
 					await this.plugin.saveSettings();
 				}));
 	}

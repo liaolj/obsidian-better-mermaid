@@ -1,8 +1,26 @@
-/*
+/* Mermaid Lightbox Styles */
 
-This CSS file will be included with your plugin, and
-available in the app when your plugin is enabled.
+.mermaid-lightbox-modal {
+    /* Ensure the modal itself is transparent so we only see the SVG and backdrop */
+    background-color: transparent !important;
+    box-shadow: none !important;
+    border: none !important;
+}
 
-If your plugin does not need CSS, delete this file.
+.mermaid-lightbox-modal .modal-close-button {
+    z-index: 1000;
+    color: white;
+    background-color: rgba(0, 0, 0, 0.5);
+    border-radius: 50%;
+}
 
-*/
+/* Ensure SVG content is visible against dark background */
+.mermaid-lightbox-modal svg {
+    /* We might need to force some colors if the theme is dark */
+    /* But usually cloning preserves the computed styles or classes */
+}
+
+/* Optional: Add a transition for the backdrop */
+.modal-bg {
+    transition: opacity 0.2s ease-in-out;
+}
